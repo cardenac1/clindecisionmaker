@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Clinical Decision Engine — Interactive</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<style>
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;max-width:1100px;margin:18px auto;padding:10px;}
+  h1{font-size:20px;margin-bottom:4px}
+  h2{display:flex;justify-content:space-between;align-items:center;}
+  table{border-collapse:collapse;width:100%;margin-bottom:12px}
+  th,td{border:1px solid #ddd;padding:6px;text-align:left;font-size:13px}
+  th{background:#f3f4f6;font-weight:700}
+  input[type="number"]{width:100px}
+  .small{font-size:12px;color:#444}
+  .row-actions{display:flex;gap:6px}
+  button{padding:6px 8px;border-radius:6px;border:1px solid #888;background:#f8fafc;cursor:pointer}
+  button:hover{background:#e2e8f0}
+  .btn-clear{background:#fee;border-color:#faa}
+  .btn-clear:hover{background:#fcc}
+  .btn-example{background:#eff6ff;border-color:#93c5fd}
+  .muted{color:#666;font-size:13px}
+  .results{background:#fff;border:1px solid #eee;padding:10px;border-radius:8px;}
+  .col-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .highlight{background:#f1f5f9;padding:8px;border-radius:6px}
+  .good{color:green;font-weight:700}
+  .warn{color:darkorange}
+  .section-controls{display:flex;gap:6px;align-items:center}
+</style>
+</head>
+<body>
+<h1>Clinical Decision Engine — Interactive (HTML)</h1>
+<p class="muted">Type inputs for diagnoses, tests and treatments. Use the "Apply Selected Tests" button to run sequential Bayesian updates. Results show post-test probabilities and recommended tests/treatments by approximate metrics.</p>
+
+<h2>
+  <span>1) Diagnoses (max 12)</span>
+  <div class="section-controls">
+    <button class="btn-example" onclick="addDefaultDx()">Load example data</button>
+    <button class="btn-clear" onclick="clearAllDx()">Clear all</button>
+  </div>
+</h2>
+<table id="dxTable">
+<thead><tr><th>#</th><th>Diagnosis</th><th>Pre-test P (0-1)</th><th>Mortality (0-1)</th><th>Morbidity (0-1)</th><th>Severity weight (auto)</th><th>Actions</th></tr></thead>
+<tbody></tbody>
+</table>
+
+<h2>
+  <span>2) Tests (max 12)</span>
+  <div class="section-controls">
+    <button class="btn-example" onclick="addDefaultTests()">Load example data</button>
+    <button class="btn-clear" onclick="clearAllTests()">Clear all</button>
+  </div>
+</h2>
+<table id="testTable">
+<thead><tr><th>#</th><th>Test name</th><th>Sensitivity (0-1)</th><th>Specificity (0-1)</th><th>Test harm prob (0-1)</th><th>Actions</th></tr></thead>
+<tbody></tbody>
+</table>
+
+<h2>
+  <span>3) Treatments (max 12)</span>
+  <div class="section-controls">
+    <button class="btn-example" onclick="addDefaultTx()">Load example data</button>
+    <button class="btn-clear" onclick="clearAllTx()">Clear all</button>
+  </div>
+</h2>
+<table id="txTable">
+<thead><tr><th>#</th><th>Treatment name</th><th>Target Dx index (1..12)</th><th>Efficacy mortality (0-1)</th><th>Efficacy morbidity (0-1)</th><th>Harm prob (0-1)</th><th>Actions</th></tr></thead>
+<tbody></tbody>
+</table>
+
+<h2>
+  <span>4) Select tests & results (sequential order)</span>
+  <div class="section-controls">
+    <button onclick="addSelRow()">Add test slot</button>
+    <button class="btn-clear" onclick="clearAllSel()">Clear all</button>
+  </div>
+</h2>
+<p class="small">Pick tests by name (must exactly match a test name in the Tests table) and set result Positive/Negative/Not done.</p>
+<table id="selTable">
+<thead><tr><th>Order</th><th>Test name (exact)</th><th>Sens</th><th>Spec</th><th>Result</th><th>LR used</th></tr></thead>
+<tbody></tbody>
+</table>
+<button onclick="applySelectedTests()">Apply Selected Tests (sequential Bayes)</button>
+
+<h2>Results</h2>
+<div class="col-grid">
+  <div class="highlight">
+    <h3>Post-test probabilities</h3>
+    <div id="postTable" class="results"></div>
+  </div>
+  <div class="highlight">
+    <h3>Recommendations</h3>
+    <div id="recommend" class="results"></div>
+  </div>
+</div>
+
+<h3>Test ranking (approx InfoValue - harm)</h3>
+<div id="testRank" class="results"></div>
+
+<script>
+// Utilities
+function $(sel){return document.querySelector(sel)}
+function createCell(tag, txt){const td=document.createElement(tag); if(txt!==undefined) td.innerHTML=txt; return td}
+
+// Build default empty tables with 12 rows each
+const MAXROWS = 12
+function initTables(){
+  const dxBody = document.querySelector("#dxTable tbody")
+  const testBody = document.querySelector("#testTable tbody")
+  const txBody = document.querySelector("#txTable tbody")
+  for(let i=0;i<MAXROWS;i++){
+    const rdx=document.createElement("tr")
+    rdx.innerHTML = `<td>${i+1}</td>
+      <td contenteditable class="dx-name"></td>
+      <td><input class="dx-p" type="number" min="0" max="1" step="0.001"></td>
+      <td><input class="dx-mort" type="number" min="0" max="1" step="0.001"></td>
+      <td><input class="dx-morb" type="number" min="0" max="1" step="0.001"></td>
+      <td class="dx-sev muted">-</td>
+      <td><button onclick="clearDx(${i+1})">Clear</button></td>`
+    dxBody.appendChild(rdx)
+
+    const rt=document.createElement("tr")
+    rt.innerHTML = `<td>${i+1}</td>
+      <td contenteditable class="test-name"></td>
+      <td><input class="test-s" type="number" min="0" max="1" step="0.001"></td>
+      <td><input class="test-sp" type="number" min="0" max="1" step="0.001"></td>
+      <td><input class="test-h" type="number" min="0" max="1" step="0.0001"></td>
+      <td><button onclick="clearTest(${i+1})">Clear</button></td>`
+    testBody.appendChild(rt)
+
+    const txr=document.createElement("tr")
+    txr.innerHTML = `<td>${i+1}</td>
+      <td contenteditable class="tx-name"></td>
+      <td><input class="tx-target" type="number" min="1" max="${MAXROWS}" step="1"></td>
+      <td><input class="tx-effic-m" type="number" min="0" max="1" step="0.001"></td>
+      <td><input class="tx-effic-b" type="number" min="0" max="1" step="0.001"></td>
+      <td><input class="tx-harm" type="number" min="0" max="1" step="0.0001"></td>
+      <td><button onclick="clearTx(${i+1})">Clear</button></td>`
+    txBody.appendChild(txr)
+  }
+
+  // selected tests initial 4 rows
+  for(let i=0;i<4;i++) addSelRow()
+}
+
+// Clear functions for individual rows
+function clearDx(i){
+  const row = document.querySelectorAll("#dxTable tbody tr")[i-1]
+  if(!row) return
+  row.querySelector(".dx-name").innerText=''
+  row.querySelector(".dx-p").value=''
+  row.querySelector(".dx-mort").value=''
+  row.querySelector(".dx-morb").value=''
+  row.querySelector(".dx-sev").innerText='-'
+}
+
+function clearTest(i){
+  const row = document.querySelectorAll("#testTable tbody tr")[i-1]
+  if(!row) return
+  row.querySelector(".test-name").innerText=''
+  row.querySelector(".test-s").value=''
+  row.querySelector(".test-sp").value=''
+  row.querySelector(".test-h").value=''
+}
+
+function clearTx(i){
+  const row = document.querySelectorAll("#txTable tbody tr")[i-1]
+  if(!row) return
+  row.querySelector(".tx-name").innerText=''
+  row.querySelector(".tx-target").value=''
+  row.querySelector(".tx-effic-m").value=''
+  row.querySelector(".tx-effic-b").value=''
+  row.querySelector(".tx-harm").value=''
+}
+
+// Clear all functions for entire sections
+function clearAllDx(){
+  if(!confirm("Clear all diagnoses?")) return
+  for(let i=1;i<=MAXROWS;i++) clearDx(i)
+}
+
+function clearAllTests(){
+  if(!confirm("Clear all tests?")) return
+  for(let i=1;i<=MAXROWS;i++) clearTest(i)
+}
+
+function clearAllTx(){
+  if(!confirm("Clear all treatments?")) return
+  for(let i=1;i<=MAXROWS;i++) clearTx(i)
+}
+
+function clearAllSel(){
+  if(!confirm("Clear all selected tests?")) return
+  const tbody = document.querySelector("#selTable tbody")
+  tbody.innerHTML = ''
+  for(let i=0;i<4;i++) addSelRow()
+}
+
+function addDefaultDx(){
+  const names=["PE","Pneumonia","ACS","Musculoskeletal","Pneumothorax","Anxiety"]
+  const ps=[0.35,0.25,0.15,0.10,0.08,0.07]
+  const mort=[0.25,0.15,0.10,0.01,0.02,0.00]
+  const morb=[0.10,0.05,0.20,0.01,0.02,0.00]
+  const rows = document.querySelectorAll("#dxTable tbody tr")
+  for(let i=0;i<names.length;i++){
+    rows[i].querySelector(".dx-name").innerText = names[i]
+    rows[i].querySelector(".dx-p").value = ps[i]
+    rows[i].querySelector(".dx-mort").value = mort[i]
+    rows[i].querySelector(".dx-morb").value = morb[i]
+  }
+  updateSeverity()
+}
+
+function addDefaultTests(){
+  const names=["Age-adjusted D-dimer","hs-Troponin","CXR","CTA chest","Pulmonary artery cath"]
+  const s=[0.97,0.94,0.75,0.93,0.95]
+  const sp=[0.47,0.89,0.85,0.98,0.95]
+  const h=[0.0005,0.001,0.0001,0.01,0.02]
+  const rows = document.querySelectorAll("#testTable tbody tr")
+  for(let i=0;i<names.length;i++){
+    rows[i].querySelector(".test-name").innerText = names[i]
+    rows[i].querySelector(".test-s").value = s[i]
+    rows[i].querySelector(".test-sp").value = sp[i]
+    rows[i].querySelector(".test-h").value = h[i]
+  }
+}
+
+function addDefaultTx(){
+  const tnames=["LMWH→DOAC","Ceftriaxone+Azithro","Aspirin+Heparin+PCI"]
+  const targets=[1,2,3]
+  const em=[0.7,0.5,0.4]  // mortality efficacy
+  const eb=[0.6,0.4,0.3]  // morbidity efficacy
+  const harm=[0.02,0.01,0.02]
+  const rows = document.querySelectorAll("#txTable tbody tr")
+  for(let i=0;i<tnames.length;i++){
+    rows[i].querySelector(".tx-name").innerText = tnames[i]
+    rows[i].querySelector(".tx-target").value = targets[i]
+    rows[i].querySelector(".tx-effic-m").value = em[i]
+    rows[i].querySelector(".tx-effic-b").value = eb[i]
+    rows[i].querySelector(".tx-harm").value = harm[i]
+  }
+}
+
+function addSelRow(){
+  const tbody = document.querySelector("#selTable tbody")
+  const tr = document.createElement("tr")
+  const idx = tbody.children.length+1
+  tr.innerHTML = `<td>${idx}</td>
+    <td contenteditable class="sel-name"></td>
+    <td class="sel-s muted">-</td>
+    <td class="sel-sp muted">-</td>
+    <td><select class="sel-res"><option></option><option>Positive</option><option>Negative</option><option>Not done</option></select></td>
+    <td class="sel-lr muted">-</td>`
+  tbody.appendChild(tr)
+  // attach listener to auto-fill sens/spec when name edited (blur event)
+  const nameCell = tr.querySelector(".sel-name")
+  nameCell.addEventListener("blur", ()=> autoFillSelRow(tr))
+  const resSelect = tr.querySelector(".sel-res")
+  resSelect.addEventListener("change", ()=> updateSelLR(tr))
+}
+
+function autoFillSelRow(tr){
+  const name = tr.querySelector(".sel-name").innerText.trim()
+  if(!name) return
+  // find test in testTable by exact name
+  const testRows = document.querySelectorAll("#testTable tbody tr")
+  for(const r of testRows){
+    if(r.querySelector(".test-name").innerText.trim()===name){
+      tr.querySelector(".sel-s").innerText = r.querySelector(".test-s").value || '-'
+      tr.querySelector(".sel-sp").innerText = r.querySelector(".test-sp").value || '-'
+      updateSelLR(tr); return
+    }
+  }
+}
+
+function updateSelLR(tr){
+  const sText = tr.querySelector(".sel-s").innerText
+  const spText = tr.querySelector(".sel-sp").innerText
+  const res = tr.querySelector(".sel-res").value
+  if(!sText || !spText || !res || res==="Not done"){ tr.querySelector(".sel-lr").innerText='-'; return }
+  const s = parseFloat(sText); const sp = parseFloat(spText)
+  if(res==="Positive"){
+    const lr = (1-sp===0)?NaN:(s/(1-sp))
+    tr.querySelector(".sel-lr").innerText = isFinite(lr)? lr.toFixed(3) : 'inf'
+  } else if(res==="Negative"){
+    const lr = (sp===0)?NaN:((1-s)/sp)
+    tr.querySelector(".sel-lr").innerText = isFinite(lr)? lr.toFixed(3) : 'inf'
+  } else tr.querySelector(".sel-lr").innerText='-'
+}
+
+// compute severity weights and ensure pre-test probs sum <=1; update severity cells
+function updateSeverity(){
+  const rows = document.querySelectorAll("#dxTable tbody tr")
+  for(const r of rows){
+    const p = parseFloat(r.querySelector(".dx-p").value) || 0
+    const m = parseFloat(r.querySelector(".dx-mort").value) || 0
+    const b = parseFloat(r.querySelector(".dx-morb").value) || 0
+    const sev = (m + b)
+    r.querySelector(".dx-sev").innerText = sev>0?sev.toFixed(3):'-'
+  }
+}
+
+// helper: read current inputs into arrays
+function readInputs(){
+  updateSeverity()
+  const dxs = []
+  const dxRows = document.querySelectorAll("#dxTable tbody tr")
+  for(const r of dxRows){
+    const name = r.querySelector(".dx-name").innerText.trim()
+    const p = parseFloat(r.querySelector(".dx-p").value)
+    if(!name && isNaN(p)) continue
+    dxs.push({
+      name: name||"(unnamed)",
+      p: isNaN(p)?0:p,
+      mort: parseFloat(r.querySelector(".dx-mort").value)||0,
+      morb: parseFloat(r.querySelector(".dx-morb").value)||0,
+      sev: parseFloat(r.querySelector(".dx-sev").innerText)||0
+    })
+  }
+  const tests = []
+  const testRows = document.querySelectorAll("#testTable tbody tr")
+  for(const r of testRows){
+    const name = r.querySelector(".test-name").innerText.trim()
+    const s = parseFloat(r.querySelector(".test-s").value)
+    const sp = parseFloat(r.querySelector(".test-sp").value)
+    const h = parseFloat(r.querySelector(".test-h").value)
+    if(!name) continue
+    tests.push({name,s,sp,h})
+  }
+  const txs = []
+  const txRows = document.querySelectorAll("#txTable tbody tr")
+  for(const r of txRows){
+    const name = r.querySelector(".tx-name").innerText.trim()
+    const target = parseInt(r.querySelector(".tx-target").value)
+    const em = parseFloat(r.querySelector(".tx-effic-m").value)
+    const eb = parseFloat(r.querySelector(".tx-effic-b").value)
+    const harm = parseFloat(r.querySelector(".tx-harm").value)
+    if(!name) continue
+    txs.push({name,target,em,eb,harm})
+  }
+  const sel = []
+  const selRows = document.querySelectorAll("#selTable tbody tr")
+  for(const r of selRows){
+    const name = r.querySelector(".sel-name").innerText.trim()
+    const sText = r.querySelector(".sel-s").innerText
+    const spText = r.querySelector(".sel-sp").innerText
+    const res = r.querySelector(".sel-res").value
+    const lr = parseFloat(r.querySelector(".sel-lr").innerText)
+    sel.push({name,s:(isNaN(parseFloat(sText))?null:parseFloat(sText)),sp:(isNaN(parseFloat(spText))?null:parseFloat(spText)),res,lr})
+  }
+  return {dxs,tests,txs,sel}
+}
+
+// Apply selected tests sequentially using LR multipliers
+function applySelectedTests(){
+  const data = readInputs()
+  const dxs = data.dxs.map(d=>Object.assign({},d)) // clone
+  // validate total pretest probability
+  const totalP = dxs.reduce((a,b)=>a+(b.p||0),0)
+  if(totalP>1.01){
+    if(!confirm(`Total pre-test probability sums to ${totalP.toFixed(3)} > 1.0. Continue?`)) return
+  }
+  // For each selected test in order, compute LR per diagnosis based on result
+  const selRows = document.querySelectorAll("#selTable tbody tr")
+  for(const sRow of selRows){
+    const testName = sRow.querySelector(".sel-name").innerText.trim()
+    const res = sRow.querySelector(".sel-res").value
+    if(!testName || !res || res==="Not done") continue
+    // find test object
+    const test = data.tests.find(t=>t.name===testName)
+    if(!test){ alert(`Selected test "${testName}" not found in Tests table.`); return }
+    const sens = test.s; const spec = test.sp; const lrpos = (1-spec===0)?Infinity:(sens/(1-spec)); const lrneg = (spec===0)?Infinity:((1-sens)/spec)
+    sRow.querySelector(".sel-s").innerText = isFinite(sens)?sens.toFixed(3):'-'
+    sRow.querySelector(".sel-sp").innerText = isFinite(spec)?spec.toFixed(3):'-'
+    sRow.querySelector(".sel-lr").innerText = res==="Positive"? (isFinite(lrpos)?lrpos.toFixed(3):'inf') : (res==="Negative"? (isFinite(lrneg)?lrneg.toFixed(3):'inf') : '-')
+    // Apply update: compute odds for each dx and multiply by LR for that result
+    for(const d of dxs){
+      const p = d.p
+      // handle edge P=0 or 1
+      if(p<=0) { d.p = 0; continue }
+      if(p>=1) { d.p = 1; continue }
+      let odds = p/(1-p)
+      let lr = (res==="Positive")? lrpos : lrneg
+      if(!isFinite(lr)) {
+        d.p = (res==="Positive")? 0.999999 : 0.000001
+      } else {
+        const newOdds = odds * lr
+        const newP = newOdds / (1 + newOdds)
+        d.p = Math.max(0, Math.min(0.999999, newP))
+      }
+    }
+  }
+
+  // Normalize if sum>1
+  let sumP = dxs.reduce((a,b)=>a+(b.p||0),0)
+  if(sumP>1){
+    for(const d of dxs) d.p = d.p / sumP
+    sumP = dxs.reduce((a,b)=>a+(b.p||0),0)
+  }
+
+  // show post-test probabilities
+  renderPost(dxs)
+  // compute recommendations
+  computeRecommendations(dxs, data.tests, data.txs)
+  // compute test ranking (info value)
+  computeTestRanking(data.dxs, data.tests)
+}
+
+// Render post-test probs
+function renderPost(dxs){
+  const el = document.getElementById("postTable")
+  el.innerHTML = ""
+  const tbl = document.createElement("table")
+  tbl.innerHTML = `<thead><tr><th>#</th><th>Diagnosis</th><th>Post-test P</th><th>Mortality</th><th>Morbidity</th><th>Severity</th></tr></thead>`
+  const tb = document.createElement("tbody")
+  dxs.forEach((d,i)=>{
+    const tr = document.createElement("tr")
+    tr.innerHTML = `<td>${i+1}</td><td>${d.name}</td><td>${(d.p||0).toFixed(4)}</td><td>${d.mort||0}</td><td>${d.morb||0}</td><td>${d.sev||0}</td>`
+    tb.appendChild(tr)
+  })
+  tbl.appendChild(tb)
+  el.appendChild(tbl)
+}
+
+// compute recommendations: if treatments exist show top treatment, otherwise show top tests
+function computeRecommendations(dxs, tests, txs){
+  const recEl = document.getElementById("recommend")
+  recEl.innerHTML = ""
+  
+  // If no treatments, show test recommendations
+  if(txs.length === 0){
+    recEl.innerHTML = "<div class='muted'><strong>No treatments entered.</strong><br>See test rankings below for which diagnostic tests maximize benefits and minimize risks.</div>"
+    return
+  }
+  
+  // compute expected net benefit for each treatment using post-test probs
+  const sumSeverity = dxs.reduce((a,b)=>a+(b.sev||0),0)
+  const txResults = txs.map(tx=>{
+    const idx = (tx.target||0)-1
+    const pd = (dxs[idx] && dxs[idx].p) ? dxs[idx].p : 0
+    const benefit = pd * ((tx.em||0) * (dxs[idx] ? dxs[idx].mort : 0) + (tx.eb||0) * (dxs[idx] ? dxs[idx].morb : 0))
+    const harm = (tx.harm||0) * sumSeverity
+    const net = benefit - harm
+    return {name:tx.name,benefit,harm,net,tx}
+  })
+  txResults.sort((a,b)=>b.net-a.net)
+  const tbest = txResults[0]
+  const html = `<div><strong>Top treatment (approx net benefit):</strong> ${tbest.name} — net=${tbest.net.toFixed(4)}, benefit=${tbest.benefit.toFixed(4)}, harm=${tbest.harm.toFixed(4)}</div>`
+  const list = txResults.slice(0,5).map((t,i)=>`<div>${i+1}. ${t.name} — net=${t.net.toFixed(4)}</div>`).join("")
+  recEl.innerHTML = html + "<hr>" + list
+}
+
+// compute test ranking (approx InfoValue - harm) using inputs (pre-test priors)
+function computeTestRanking(dxs_input, tests){
+  const el = document.getElementById("testRank")
+  el.innerHTML = ""
+  if(tests.length===0 || dxs_input.length===0) { 
+    el.innerHTML="<div class='muted'>Enter tests and diagnoses to compute ranking</div>"
+    return 
+  }
+  const dxs = dxs_input.filter(d=>d.name||d.p)
+  const totalSeverity = dxs.reduce((a,b)=>a+(b.sev||0),0)
+  const sumP = dxs.reduce((a,b)=>a+(b.p||0),0)
+  const results = tests.map(test=>{
+    const s = test.s; const sp = test.sp
+    if(s==null || sp==null) return {...test,info:null,net:null}
+    const Ppos = dxs.reduce((a,d)=>a + (d.p || 0) * s,0) + (1-sumP) * (1-sp)
+    const lrpos = (1-sp===0)?Infinity:(s/(1-sp)); const lrneg = (sp===0)?Infinity:((1-s)/sp)
+    let info = 0
+    for(const d of dxs){
+      const pre = d.p || 0
+      let postPos = pre
+      if(pre>0 && isFinite(lrpos)){
+        const odds = pre/(1-pre); postPos = (odds*lrpos)/(1+odds*lrpos)
+      } else if(!isFinite(lrpos) && pre>0) postPos = 0.999999
+      let postNeg = pre
+      if(pre>0 && isFinite(lrneg)){
+        const odds = pre/(1-pre); postNeg = (odds*lrneg)/(1+odds*lrneg)
+      } else if(!isFinite(lrneg) && pre>0) postNeg = 0.000001
+      const expectedAbsChange = Ppos * Math.abs(postPos-pre) + (1-Ppos) * Math.abs(postNeg-pre)
+      info += expectedAbsChange * (d.sev || 0)
+    }
+    const net = info - (test.h||0) * totalSeverity
+    return {...test,info,net,Ppos}
+  })
+  results.sort((a,b)=> (b.net||0)-(a.net||0))
+  const header = "<div style='margin-bottom:8px'><strong>Tests ranked by net benefit (information value - harm):</strong></div>"
+  const rows = results.map((r,i)=>`<div>${i+1}. <strong>${r.name}</strong> — TestNet=${isFinite(r.net)?r.net.toFixed(6):'N/A'}; Info=${isFinite(r.info)?r.info.toFixed(6):'N/A'}; P(T+)=${isFinite(r.Ppos)?r.Ppos.toFixed(3):'N/A'}</div>`).join("")
+  el.innerHTML = header + rows
+}
+
+// initial setup
+initTables()
+// wire simple update on inputs change to recalc severity
+document.querySelectorAll("#dxTable input").forEach(inp=> inp.addEventListener("change", updateSeverity))
+
+// Start with blank tables - no example data loaded by default
+
+</script>
+</body>
+</html>
